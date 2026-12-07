@@ -6,6 +6,7 @@ import {
 } from '../js/simulator.js';
 import { BentoHeader } from './components/BentoHeader.jsx';
 import { DependencyMapView } from './components/DependencyMapView.jsx';
+import { ExamsView } from './components/ExamsView.jsx';
 import { GridView } from './components/GridView.jsx';
 import { SimSettingsPanel } from './components/SimSettingsPanel.jsx';
 import { TimelineView } from './components/TimelineView.jsx';
@@ -171,6 +172,17 @@ export default function App() {
     });
   }
 
+  function handleSetExamTurn(turnKey, ids) {
+    if (!turnKey) return;
+    setOptions((prev) => ({
+      ...prev,
+      examPlan: {
+        ...(prev.examPlan ?? {}),
+        [turnKey]: [...ids],
+      },
+    }));
+  }
+
   function handleResetExamTurn(turnKey) {
     if (!turnKey) return;
     setOptions((prev) => {
@@ -238,8 +250,20 @@ export default function App() {
               sim={sim}
               materias={plan.materias}
               criticalSet={criticalSet}
+              onOpenExamsView={() => {
+                setHoveredId(null);
+                setViewMode('exams');
+              }}
+            />
+          )}
+          {viewMode === 'exams' && (
+            <ExamsView
+              sim={sim}
+              materias={plan.materias}
+              criticalSet={criticalSet}
               examPlan={options.examPlan ?? {}}
               onToggleExamInTurn={handleToggleExamInTurn}
+              onSetExamTurn={handleSetExamTurn}
               onResetExamTurn={handleResetExamTurn}
               onClearAllExamPlans={handleClearAllExamPlans}
             />

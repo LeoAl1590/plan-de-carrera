@@ -2,6 +2,7 @@ import { useRef } from 'react';
 import {
   Calendar,
   CalendarClock,
+  ClipboardCheck,
   Download,
   GitBranch,
   LayoutGrid,
@@ -225,6 +226,18 @@ export function BentoHeader({
           >
             <CalendarClock className="w-3.5 h-3.5" />
             Cronograma
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeViewMode('exams')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+              viewMode === 'exams'
+                ? 'bg-[#18181B] text-zinc-100 border border-[#27272A]'
+                : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+            }`}
+          >
+            <ClipboardCheck className="w-3.5 h-3.5" />
+            Mesas de Examen
           </button>
         </div>
 
