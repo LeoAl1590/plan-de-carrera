@@ -272,6 +272,23 @@ function getTermDates(year, term) {
   return term === 1 ? `Mar–Jun ${year}` : `Ago–Nov ${year}`;
 }
 
+function resolveExamTurn(turnKey, regularCandidates, limit, examPlan) {
+  const available = regularCandidates.map((m) => m.id);
+  const isCustom = Boolean(
+    examPlan && Object.prototype.hasOwnProperty.call(examPlan, turnKey)
+  );
+  if (isCustom) {
+    const selectedSet = new Set(Array.isArray(examPlan[turnKey]) ? examPlan[turnKey] : []);
+    const chosen = regularCandidates.filter((m) => selectedSet.has(m.id));
+    return { chosen, available, isCustom: true };
+  }
+  return {
+    chosen: regularCandidates.slice(0, limit),
+    available,
+    isCustom: false,
+  };
+}
+
 function matchesTermParity(materia, term, respectTermParity, flexibleTifPps) {
   if (!respectTermParity) return true;
   if (flexibleTifPps && FLEXIBLE_FINAL_SUBJECT_IDS.has(materia.id)) return true;
@@ -295,6 +312,7 @@ export function simulateGraduation(materias, rawStatus, options = {}) {
     respectTermParity = true,
     flexibleTifPps = true,
     includeExtraordinaryTurns = false,
+    examPlan = {},
     strategy = 'critical',
   } = options;
 
@@ -327,7 +345,10 @@ export function simulateGraduation(materias, rawStatus, options = {}) {
   let blockedReason = null;
 
   for (let step = 0; step < MAX_SIMULATION_TERMS; step += 1) {
+    const prevTurnKey = `${year}-${term === 1 ? 'feb' : 'jul'}`;
     const finalesPrevios = [];
+    let availablePrevFinals = [];
+    let isPrevCustom = false;
     const shouldRunExamTurn = step > 0 || clearFinalsBeforeStart;
 
     const sortFinalsByPriority = (candidates) =>
@@ -357,7 +378,11 @@ export function simulateGraduation(materias, rawStatus, options = {}) {
           ? regularCandidates.length
           : Math.max(0, Number(maxFinalsPerTurn));
 
-      for (const m of regularCandidates.slice(0, limit)) {
+      const resolved = resolveExamTurn(prevTurnKey, regularCandidates, limit, examPlan);
+      availablePrevFinals = resolved.available;
+      isPrevCustom = resolved.isCustom;
+
+      for (const m of resolved.chosen) {
         statusMap.set(m.id, ESTADOS.APROBADA);
         finalesPrevios.push(m.id);
       }
@@ -371,8 +396,15 @@ export function simulateGraduation(materias, rawStatus, options = {}) {
         label: `Turno previo al ${formatTermLabel(year, term)}`,
         termDates: getExamWindowLabel(year, term),
         examWindowLabel: getExamWindowLabel(year, term),
+        prevTurnKey,
+        availablePrevFinals,
+        isPrevCustom,
+        decTurnKey: null,
+        availableDecFinals: [],
+        isDecCustom: false,
         finalesPrevios,
         finalesExtraordinarios: [],
+        finalesDiciembre: [],
         cursado: [],
         soloFinales: true,
       });
@@ -435,7 +467,34 @@ export function simulateGraduation(materias, rawStatus, options = {}) {
       }
     }
 
-    const soloFinales = cursado.length === 0 && finalesPrevios.length > 0;
+    // Mesas de fin de año (Mesa Especial Nov + 2° Llamado Dic) al finalizar el 2° Cuatrimestre
+    const decTurnKey = term === 2 ? `${year}-dic` : null;
+    const finalesDiciembre = [];
+    let availableDecFinals = [];
+    let isDecCustom = false;
+    if (term === 2 && countByState(ESTADOS.APROBADA) < materias.length) {
+      const decCandidates = sortFinalsByPriority(
+        materias.filter((m) => statusMap.get(m.id) === ESTADOS.REGULAR)
+      );
+      const decLimit =
+        maxFinalsPerTurn === null || maxFinalsPerTurn === undefined
+          ? decCandidates.length
+          : Math.max(0, Number(maxFinalsPerTurn));
+      const resolvedDec = resolveExamTurn(decTurnKey, decCandidates, decLimit, examPlan);
+      availableDecFinals = resolvedDec.available;
+      isDecCustom = resolvedDec.isCustom;
+      for (const m of resolvedDec.chosen) {
+        statusMap.set(m.id, ESTADOS.APROBADA);
+        finalesDiciembre.push(m.id);
+      }
+    }
+
+    const soloFinales =
+      cursado.length === 0 &&
+      (finalesPrevios.length > 0 ||
+        finalesDiciembre.length > 0 ||
+        availablePrevFinals.length > 0 ||
+        availableDecFinals.length > 0);
     terms.push({
       year,
       term,
@@ -444,36 +503,59 @@ export function simulateGraduation(materias, rawStatus, options = {}) {
         : formatTermLabel(year, term),
       termDates: soloFinales ? getExamWindowLabel(year, term) : getTermDates(year, term),
       examWindowLabel: getExamWindowLabel(year, term),
+      prevTurnKey,
+      availablePrevFinals,
+      isPrevCustom,
+      decTurnKey,
+      availableDecFinals,
+      isDecCustom,
       finalesPrevios,
       finalesExtraordinarios,
+      finalesDiciembre,
       cursado,
       soloFinales,
     });
 
+    if (countByState(ESTADOS.APROBADA) === materias.length) {
+      break;
+    }
+
     // Detectar bloqueo total (sin avances posibles)
-    if (cursado.length === 0 && finalesPrevios.length === 0 && finalesExtraordinarios.length === 0) {
+    if (
+      cursado.length === 0 &&
+      finalesPrevios.length === 0 &&
+      finalesExtraordinarios.length === 0 &&
+      finalesDiciembre.length === 0
+    ) {
       const pendingLeft = countByState(ESTADOS.PENDIENTE);
       const regularLeft = countByState(ESTADOS.REGULAR);
-      if (pendingLeft > 0 && regularLeft > 0 && Number(maxFinalsPerTurn) === 0) {
+      if (pendingLeft > 0 && regularLeft > 0 && Number(maxFinalsPerTurn) === 0 && !isPrevCustom && !isDecCustom) {
         blocked = true;
         blockedReason =
           'El límite de finales por turno es 0 y hay materias pendientes que requieren finales aprobados.';
         break;
       }
-      // Si respeta paridad y simplemente no había materias de este cuatrimestre, puede avanzar al siguiente.
-      // Pero si ocurrió dos veces seguidas sin avances, hay bloqueo real.
-      if (terms.length >= 2) {
+      // Si el usuario saltó manualmente un turno, permitir avanzar; bloquear solo si hay 2 turnos automáticos seguidos sin avance o 4 seguidos vacíos.
+      const isEmptyTerm = (t) =>
+        t.cursado.length === 0 &&
+        t.finalesPrevios.length === 0 &&
+        (t.finalesExtraordinarios?.length ?? 0) === 0 &&
+        (t.finalesDiciembre?.length ?? 0) === 0;
+      const isCustomTerm = isPrevCustom || isDecCustom;
+      if (!isCustomTerm && terms.length >= 2) {
         const prev = terms[terms.length - 2];
-        if (
-          prev.cursado.length === 0 &&
-          prev.finalesPrevios.length === 0 &&
-          (prev.finalesExtraordinarios?.length ?? 0) === 0
-        ) {
+        if (!prev.isPrevCustom && !prev.isDecCustom && isEmptyTerm(prev)) {
           blocked = true;
           blockedReason =
             'No hay materias habilitadas para cursar ni finales disponibles para rendir.';
           break;
         }
+      }
+      if (terms.length >= 4 && terms.slice(-4).every(isEmptyTerm)) {
+        blocked = true;
+        blockedReason =
+          'Hay 4 cuatrimestres seguidos sin avances. Seleccioná algún final para destrabar el plan.';
+        break;
       }
     }
 

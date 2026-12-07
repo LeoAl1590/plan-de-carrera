@@ -28,6 +28,7 @@ const DEFAULT_OPTIONS = {
   respectTermParity: true,
   flexibleTifPps: true,
   includeExtraordinaryTurns: false,
+  examPlan: {},
   strategy: 'critical',
 };
 
@@ -146,6 +147,41 @@ export default function App() {
   function handleResetProgress() {
     if (!window.confirm('¿Reiniciar todas las materias a Pendiente?')) return;
     setStatuses(normalizeStatusMap(plan.materias, {}));
+    setOptions((prev) => ({ ...prev, examPlan: {} }));
+  }
+
+  function handleToggleExamInTurn(turnKey, subjectId, currentSelectedIds) {
+    if (!turnKey) return;
+    setOptions((prev) => {
+      const currentPlan = prev.examPlan ?? {};
+      const baseList = Object.prototype.hasOwnProperty.call(currentPlan, turnKey)
+        ? currentPlan[turnKey]
+        : currentSelectedIds;
+      const exists = baseList.includes(subjectId);
+      const nextList = exists
+        ? baseList.filter((id) => id !== subjectId)
+        : [...baseList, subjectId];
+      return {
+        ...prev,
+        examPlan: {
+          ...currentPlan,
+          [turnKey]: nextList,
+        },
+      };
+    });
+  }
+
+  function handleResetExamTurn(turnKey) {
+    if (!turnKey) return;
+    setOptions((prev) => {
+      const nextPlan = { ...(prev.examPlan ?? {}) };
+      delete nextPlan[turnKey];
+      return { ...prev, examPlan: nextPlan };
+    });
+  }
+
+  function handleClearAllExamPlans() {
+    setOptions((prev) => ({ ...prev, examPlan: {} }));
   }
 
   return (
@@ -202,6 +238,10 @@ export default function App() {
               sim={sim}
               materias={plan.materias}
               criticalSet={criticalSet}
+              examPlan={options.examPlan ?? {}}
+              onToggleExamInTurn={handleToggleExamInTurn}
+              onResetExamTurn={handleResetExamTurn}
+              onClearAllExamPlans={handleClearAllExamPlans}
             />
           )}
         </main>

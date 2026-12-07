@@ -162,3 +162,59 @@ test('Habilitar mesas extraordinarias acelera o mantiene la recibida con límite
   assert.equal(withExtra.blocked, false);
   assert.ok(withExtra.terms.length <= withoutExtra.terms.length);
 });
+
+test('Cada 2° Cuatrimestre incluye el turno Mesas Nov-Dic (finalesDiciembre)', () => {
+  const sim = simulateGraduation(MATERIAS, {}, {
+    startYear: 2026,
+    startTerm: 1,
+    maxMateriasPerTerm: 6,
+    maxFinalsPerTurn: null,
+  });
+
+  const secondTerm2026 = sim.terms.find((t) => t.year === 2026 && t.term === 2);
+  assert.ok(secondTerm2026);
+  assert.ok(secondTerm2026.finalesDiciembre.length > 0);
+});
+
+test('examPlan permite elegir un subconjunto de finales en una mesa y posponer el resto', () => {
+  const status = new Map();
+  for (const m of MATERIAS) {
+    if (m.id <= 44) status.set(m.id, ESTADOS.APROBADA);
+    else status.set(m.id, ESTADOS.REGULAR);
+  }
+
+  const sim = simulateGraduation(MATERIAS, status, {
+    startYear: 2026,
+    startTerm: 1,
+    examPlan: {
+      '2026-feb': [45],
+    },
+  });
+
+  assert.equal(sim.blocked, false);
+  assert.deepEqual(sim.terms[0].finalesPrevios, [45]);
+  assert.ok(sim.terms[1].finalesPrevios.includes(46));
+  assert.ok(sim.terms[1].finalesPrevios.includes(47));
+});
+
+test('examPlan con lista vacía [] saltea esa mesa sin bloquear y pasa los finales a la siguiente', () => {
+  const status = new Map();
+  for (const m of MATERIAS) {
+    if (m.id <= 45) status.set(m.id, ESTADOS.APROBADA);
+    else status.set(m.id, ESTADOS.REGULAR);
+  }
+
+  const sim = simulateGraduation(MATERIAS, status, {
+    startYear: 2026,
+    startTerm: 1,
+    examPlan: {
+      '2026-feb': [],
+    },
+  });
+
+  assert.equal(sim.blocked, false);
+  assert.deepEqual(sim.terms[0].finalesPrevios, []);
+  assert.deepEqual(sim.terms[0].availablePrevFinals, [46, 47]);
+  assert.deepEqual(sim.terms[1].finalesPrevios, [46, 47]);
+  assert.equal(sim.graduationDate.monthLabel, 'Julio / Agosto 2026');
+});
