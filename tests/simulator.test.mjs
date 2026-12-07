@@ -5,6 +5,7 @@ import {
   ESTADOS,
   canEnroll,
   getPriorityFinals,
+  getStartParamsFromDate,
   simulateGraduation,
 } from '../js/simulator.js';
 
@@ -242,4 +243,39 @@ test('No habilita rendir final de materia regular si sus correlativas previas a�
   assert.equal(sim.terms[0].blockedPrevFinals.includes(20), true);
   // Recién en la siguiente mesa (#16 ya aprobada) aparece #20 disponible
   assert.equal(sim.terms[1].availablePrevFinals.includes(20), true);
+});
+
+test('getStartParamsFromDate mapea el 7 de diciembre de 2026 a inicio 1°C 2027 con Mesas Nov-Dic 2026', () => {
+  const params = getStartParamsFromDate(new Date(2026, 11, 7));
+  assert.deepEqual(params, {
+    startYear: 2027,
+    startTerm: 1,
+    includePreStartDecTurn: true,
+  });
+});
+
+test('Con fecha de hoy en diciembre incluye Mesas Nov-Dic 2026 para regulares y arranca cursado en 1°C 2027', () => {
+  // #1..#13 aprobadas, #15 regular (2°C), #14 pendiente (2°C)
+  const status = new Map();
+  for (const m of MATERIAS) {
+    if (m.id <= 13) status.set(m.id, ESTADOS.APROBADA);
+    else if (m.id === 15) status.set(m.id, ESTADOS.REGULAR);
+    else status.set(m.id, ESTADOS.PENDIENTE);
+  }
+
+  const sim = simulateGraduation(MATERIAS, status, {
+    startYear: 2027,
+    startTerm: 1,
+    includePreStartDecTurn: true,
+  });
+
+  // Primer turno: Mesas Nov-Dic 2026 con #15 disponible (y sin #14 porque no se cursó 2°C 2026)
+  assert.equal(sim.terms[0].isPreStartDec, true);
+  assert.equal(sim.terms[0].prevTurnKey, '2026-dic');
+  assert.deepEqual(sim.terms[0].availablePrevFinals, [15]);
+
+  // Primer cursado: 1° Cuatrimestre 2027
+  const firstCourseTerm = sim.terms.find((t) => t.cursado.length > 0);
+  assert.equal(firstCourseTerm.year, 2027);
+  assert.equal(firstCourseTerm.term, 1);
 });

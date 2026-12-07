@@ -293,6 +293,32 @@ function getTermDates(year, term) {
   return term === 1 ? `Mar–Jun ${year}` : `Ago–Nov ${year}`;
 }
 
+/**
+ * Calcula los parámetros de inicio de cursado y si aún resta el turno de
+ * Mesas Nov–Dic del año actual según una fecha calendario.
+ * @param {Date} [date]
+ */
+export function getStartParamsFromDate(date = new Date()) {
+  const year = date.getFullYear();
+  const month = date.getMonth() + 1; // 1..12
+  const day = date.getDate();
+
+  // 1 Ene – 14 Abr: todavía puede iniciar 1°C de este año
+  if (month < 4 || (month === 4 && day <= 14)) {
+    return { startYear: year, startTerm: 1, includePreStartDecTurn: false };
+  }
+  // 15 Abr – 31 Ago: próximo cuatrimestre es 2°C de este año
+  if (month < 9) {
+    return { startYear: year, startTerm: 2, includePreStartDecTurn: false };
+  }
+  // 1 Sep – 18 Dic: 2°C ya en curso/cerrado; quedan Mesas Nov–Dic y luego 1°C del año siguiente
+  if (month < 12 || (month === 12 && day <= 18)) {
+    return { startYear: year + 1, startTerm: 1, includePreStartDecTurn: true };
+  }
+  // 19 Dic – 31 Dic: ya cerraron las mesas de diciembre; inicia 1°C del año siguiente
+  return { startYear: year + 1, startTerm: 1, includePreStartDecTurn: false };
+}
+
 function resolveExamTurn(turnKey, regularCandidates, limit, examPlan) {
   const available = regularCandidates.map((m) => m.id);
   const isCustom = Boolean(
@@ -333,6 +359,7 @@ export function simulateGraduation(materias, rawStatus, options = {}) {
     respectTermParity = true,
     flexibleTifPps = true,
     includeExtraordinaryTurns = false,
+    includePreStartDecTurn = false,
     examPlan = {},
     strategy = 'critical',
   } = options;
@@ -365,30 +392,84 @@ export function simulateGraduation(materias, rawStatus, options = {}) {
   let blocked = false;
   let blockedReason = null;
 
+  const sortFinalsByPriority = (candidates) =>
+    candidates.sort((a, b) => {
+      const aBlocks = (strongDependents.get(a.id) ?? []).filter(
+        (id) => statusMap.get(id) === ESTADOS.PENDIENTE
+      ).length;
+      const bBlocks = (strongDependents.get(b.id) ?? []).filter(
+        (id) => statusMap.get(id) === ESTADOS.PENDIENTE
+      ).length;
+      if (bBlocks !== aBlocks) return bBlocks - aBlocks;
+
+      const dA = depth.get(a.id) ?? 0;
+      const dB = depth.get(b.id) ?? 0;
+      if (dB !== dA) return dB - dA;
+
+      return a.id - b.id;
+    });
+
+  // Si hoy estamos entre Sep y mediados de Dic y el próximo cursado es 1°C del año siguiente,
+  // incluir las Mesas Nov–Dic del año actual para las materias que ya están regulares hoy.
+  if (includePreStartDecTurn && clearFinalsBeforeStart && term === 1) {
+    const decYear = year - 1;
+    const decTurnKey = `${decYear}-dic`;
+    const allRegulars = materias.filter((m) => statusMap.get(m.id) === ESTADOS.REGULAR);
+    const regularCandidates = sortFinalsByPriority(
+      allRegulars.filter((m) => canTakeFinal(m, statusMap))
+    );
+    const blockedPrevFinals = allRegulars
+      .filter((m) => !canTakeFinal(m, statusMap))
+      .map((m) => m.id);
+
+    const limit =
+      maxFinalsPerTurn === null || maxFinalsPerTurn === undefined
+        ? regularCandidates.length
+        : Math.max(0, Number(maxFinalsPerTurn));
+
+    const resolved = resolveExamTurn(decTurnKey, regularCandidates, limit, examPlan);
+    const finalesPrevios = [];
+    for (const m of resolved.chosen) {
+      statusMap.set(m.id, ESTADOS.APROBADA);
+      finalesPrevios.push(m.id);
+    }
+
+    if (resolved.available.length > 0 || blockedPrevFinals.length > 0) {
+      terms.push({
+        year: decYear,
+        term: 2,
+        isPreStartDec: true,
+        label: `Mesas de fin de año ${decYear}`,
+        termDates: getExamWindowLabel(decYear, 2, true),
+        examWindowLabel: getExamWindowLabel(decYear, 2, true),
+        prevTurnKey: decTurnKey,
+        availablePrevFinals: resolved.available,
+        blockedPrevFinals,
+        isPrevCustom: resolved.isCustom,
+        decTurnKey: null,
+        availableDecFinals: [],
+        blockedDecFinals: [],
+        isDecCustom: false,
+        finalesPrevios,
+        finalesExtraordinarios: [],
+        finalesDiciembre: [],
+        cursado: [],
+        soloFinales: true,
+      });
+    }
+  }
+
   for (let step = 0; step < MAX_SIMULATION_TERMS; step += 1) {
+    if (countByState(ESTADOS.APROBADA) === materias.length) {
+      break;
+    }
+
     const prevTurnKey = `${year}-${term === 1 ? 'feb' : 'jul'}`;
     const finalesPrevios = [];
     let availablePrevFinals = [];
     let blockedPrevFinals = [];
     let isPrevCustom = false;
     const shouldRunExamTurn = step > 0 || clearFinalsBeforeStart;
-
-    const sortFinalsByPriority = (candidates) =>
-      candidates.sort((a, b) => {
-        const aBlocks = (strongDependents.get(a.id) ?? []).filter(
-          (id) => statusMap.get(id) === ESTADOS.PENDIENTE
-        ).length;
-        const bBlocks = (strongDependents.get(b.id) ?? []).filter(
-          (id) => statusMap.get(id) === ESTADOS.PENDIENTE
-        ).length;
-        if (bBlocks !== aBlocks) return bBlocks - aBlocks;
-
-        const dA = depth.get(a.id) ?? 0;
-        const dB = depth.get(b.id) ?? 0;
-        if (dB !== dA) return dB - dA;
-
-        return a.id - b.id;
-      });
 
     if (shouldRunExamTurn) {
       const allRegulars = materias.filter((m) => statusMap.get(m.id) === ESTADOS.REGULAR);
@@ -625,7 +706,13 @@ export function simulateGraduation(materias, rawStatus, options = {}) {
 
   let graduationDate = null;
   if (!blocked && lastTerm) {
-    if (lastTerm.soloFinales) {
+    if (lastTerm.isPreStartDec) {
+      graduationDate = {
+        year: lastTerm.year,
+        term: 2,
+        monthLabel: formatMonthLabel(lastTerm.year, 2, true, true),
+      };
+    } else if (lastTerm.soloFinales) {
       const prevTerm = terms.length >= 2 ? terms[terms.length - 2] : null;
       const isImmediatePostTerm2 =
         prevTerm && !prevTerm.soloFinales && prevTerm.term === 2 && lastTerm.term === 1;

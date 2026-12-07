@@ -5,14 +5,19 @@ function extractExamTurns(sim) {
   for (const termObj of sim.terms) {
     const prevAvailable = termObj.availablePrevFinals ?? termObj.finalesPrevios ?? [];
     if (prevAvailable.length > 0 && termObj.prevTurnKey) {
+      const isDecTurn = Boolean(termObj.isPreStartDec);
       turns.push({
         key: termObj.prevTurnKey,
-        title:
-          termObj.term === 1
-            ? `Mesas Feb–Mar ${termObj.year}`
-            : `Mesas Jul–Ago ${termObj.year}`,
-        subtitle:
-          termObj.term === 1 ? '3° Llamado · Previo al 1°C' : 'Mesa Esp. Jun/Jul + 1° Llamado',
+        title: isDecTurn
+          ? `Mesas Nov–Dic ${termObj.year}`
+          : termObj.term === 1
+          ? `Mesas Feb–Mar ${termObj.year}`
+          : `Mesas Jul–Ago ${termObj.year}`,
+        subtitle: isDecTurn
+          ? 'Mesa Especial Nov + 2° Llamado Dic'
+          : termObj.term === 1
+          ? '3° Llamado · Previo al 1°C'
+          : 'Mesa Esp. Jun/Jul + 1° Llamado',
         availableIds: prevAvailable,
         blockedIds: termObj.blockedPrevFinals ?? [],
         selectedIds: termObj.finalesPrevios,

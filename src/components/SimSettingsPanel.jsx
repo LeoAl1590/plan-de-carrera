@@ -1,10 +1,43 @@
-export function SimSettingsPanel({ options, onChange }) {
+import { Calendar } from 'lucide-react';
+
+export function SimSettingsPanel({ options, effectiveStart, onChange }) {
   function update(key, value) {
     onChange({ ...options, [key]: value });
   }
 
+  const useToday = Boolean(options.useTodayDate);
+  const displayYear = useToday ? effectiveStart.startYear : options.startYear;
+  const displayTerm = useToday ? effectiveStart.startTerm : options.startTerm;
+
+  const todayFormatted = new Intl.DateTimeFormat('es-AR', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  }).format(new Date());
+
   return (
-    <section className="bg-[#121215] border border-[#27272A] rounded-xl p-4">
+    <section className="bg-[#121215] border border-[#27272A] rounded-xl p-4 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[#27272A]">
+        <label className="inline-flex items-center gap-2 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={useToday}
+            onChange={(e) => update('useTodayDate', e.target.checked)}
+            className="rounded border-[#27272A] bg-[#09090B] accent-zinc-200"
+          />
+          <span className="text-xs font-medium text-zinc-100 flex items-center gap-1.5">
+            <Calendar className="w-3.5 h-3.5 text-zinc-400" />
+            Usar fecha de hoy ({todayFormatted})
+          </span>
+        </label>
+
+        {useToday && effectiveStart.includePreStartDecTurn && (
+          <span className="text-[11px] font-mono text-amber-400/90">
+            Incluye Mesas Nov–Dic {effectiveStart.startYear - 1} + inicio cursado 1°C {effectiveStart.startYear}
+          </span>
+        )}
+      </div>
+
       <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-3 items-end">
         <label className="flex flex-col gap-1">
           <span className="text-[11px] font-medium text-zinc-400">Año inicio</span>
@@ -12,18 +45,20 @@ export function SimSettingsPanel({ options, onChange }) {
             type="number"
             min={2024}
             max={2045}
-            value={options.startYear}
+            value={displayYear}
+            disabled={useToday}
             onChange={(e) => update('startYear', Number(e.target.value) || 2027)}
-            className="h-8 px-2.5 rounded-lg bg-[#09090B] border border-[#27272A] text-xs font-mono tabular-nums text-zinc-100 focus:outline-none focus:border-zinc-500"
+            className="h-8 px-2.5 rounded-lg bg-[#09090B] border border-[#27272A] text-xs font-mono tabular-nums text-zinc-100 focus:outline-none focus:border-zinc-500 disabled:opacity-50 disabled:cursor-not-allowed"
           />
         </label>
 
         <label className="flex flex-col gap-1">
           <span className="text-[11px] font-medium text-zinc-400">Cuatrimestre</span>
           <select
-            value={options.startTerm}
+            value={displayTerm}
+            disabled={useToday}
             onChange={(e) => update('startTerm', Number(e.target.value) === 2 ? 2 : 1)}
-            className="h-8 px-2 rounded-lg bg-[#09090B] border border-[#27272A] text-xs text-zinc-100 focus:outline-none focus:border-zinc-500"
+            className="h-8 px-2 rounded-lg bg-[#09090B] border border-[#27272A] text-xs text-zinc-100 focus:outline-none focus:border-zinc-500 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <option value={1}>1°C (Mar–Jun)</option>
             <option value={2}>2°C (Ago–Nov)</option>
@@ -86,7 +121,7 @@ export function SimSettingsPanel({ options, onChange }) {
         </label>
 
         <label
-          className="flex items-center gap-2 h-8 cursor-pointer col-span-2 sm:col-span-4 lg:col-span-2"
+          className="flex items-center gap-2 h-8 cursor-pointer col-span-2 sm:col-span-4 lg:col-span-3"
           title="Abril/Mayo y Septiembre/Octubre (5° semestre en adelante o ≤ 2 materias)"
         >
           <input

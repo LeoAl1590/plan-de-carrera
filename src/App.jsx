@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   ESTADOS,
+  getStartParamsFromDate,
   normalizeStatusMap,
   simulateGraduation,
 } from '../js/simulator.js';
@@ -21,6 +22,7 @@ const STORAGE_STATES_KEY = 'sim_electromec_states_v1';
 const STORAGE_OPTIONS_KEY = 'sim_electromec_options_v1';
 
 const DEFAULT_OPTIONS = {
+  useTodayDate: true,
   startYear: 2027,
   startTerm: 1,
   maxMateriasPerTerm: 6,
@@ -87,9 +89,26 @@ export default function App() {
 
   const graphIndex = useMemo(() => buildGraphIndex(plan.materias), [plan.materias]);
 
+  const effectiveStart = useMemo(() => getStartParamsFromDate(new Date()), []);
+
+  const effectiveOptions = useMemo(() => {
+    if (options.useTodayDate) {
+      return {
+        ...options,
+        startYear: effectiveStart.startYear,
+        startTerm: effectiveStart.startTerm,
+        includePreStartDecTurn: effectiveStart.includePreStartDecTurn,
+      };
+    }
+    return {
+      ...options,
+      includePreStartDecTurn: false,
+    };
+  }, [options, effectiveStart]);
+
   const sim = useMemo(
-    () => simulateGraduation(plan.materias, statuses, options),
-    [plan.materias, statuses, options]
+    () => simulateGraduation(plan.materias, statuses, effectiveOptions),
+    [plan.materias, statuses, effectiveOptions]
   );
 
   const criticalSet = useMemo(() => new Set(sim.criticalChain), [sim.criticalChain]);
@@ -218,7 +237,11 @@ export default function App() {
         />
 
         {showSettings && (
-          <SimSettingsPanel options={options} onChange={setOptions} />
+          <SimSettingsPanel
+            options={options}
+            effectiveStart={effectiveStart}
+            onChange={setOptions}
+          />
         )}
 
         <main>
