@@ -1,0 +1,555 @@
+/**
+ * Motor de cálculo de correlativas, camino crítico y simulación de graduación.
+ * Módulo puro sin dependencias del DOM.
+ */
+
+export const ESTADOS = {
+  PENDIENTE: 'pendiente',
+  REGULAR: 'regular',
+  APROBADA: 'aprobada',
+};
+
+const MAX_SIMULATION_TERMS = 60;
+const FLEXIBLE_FINAL_SUBJECT_IDS = new Set([46, 47]);
+
+/**
+ * Normaliza un mapa/objeto de estados a un Map<number, string> con valores válidos.
+ * @param {Array} materias
+ * @param {Map|Object|undefined} rawStatus
+ * @returns {Map<number, string>}
+ */
+export function normalizeStatusMap(materias, rawStatus) {
+  const map = new Map();
+  for (const m of materias) {
+    let val = ESTADOS.PENDIENTE;
+    if (rawStatus instanceof Map) {
+      val = rawStatus.get(m.id) ?? ESTADOS.PENDIENTE;
+    } else if (rawStatus && typeof rawStatus === 'object') {
+      val = rawStatus[m.id] ?? rawStatus[String(m.id)] ?? ESTADOS.PENDIENTE;
+    }
+    if (val !== ESTADOS.REGULAR && val !== ESTADOS.APROBADA) {
+      val = ESTADOS.PENDIENTE;
+    }
+    map.set(m.id, val);
+  }
+  return map;
+}
+
+/**
+ * Devuelve los requisitos faltantes para poder cursar una materia.
+ * @param {Object} materia
+ * @param {Map<number, string>} statusMap
+ */
+export function getMissingPrereqs(materia, statusMap) {
+  const missingDebiles = [];
+  const missingFuertes = [];
+
+  for (const reqId of materia.debiles) {
+    const st = statusMap.get(reqId) ?? ESTADOS.PENDIENTE;
+    if (st !== ESTADOS.REGULAR && st !== ESTADOS.APROBADA) {
+      missingDebiles.push(reqId);
+    }
+  }
+
+  for (const reqId of materia.fuertes) {
+    const st = statusMap.get(reqId) ?? ESTADOS.PENDIENTE;
+    if (st !== ESTADOS.APROBADA) {
+      missingFuertes.push(reqId);
+    }
+  }
+
+  return { missingDebiles, missingFuertes };
+}
+
+/**
+ * Indica si una materia cumple todas sus correlativas para poder cursarse.
+ * @param {Object} materia
+ * @param {Map<number, string>} statusMap
+ * @returns {boolean}
+ */
+export function canEnroll(materia, statusMap) {
+  const { missingDebiles, missingFuertes } = getMissingPrereqs(materia, statusMap);
+  return missingDebiles.length === 0 && missingFuertes.length === 0;
+}
+
+/**
+ * Detecta materias marcadas como regularizadas o aprobadas cuyas correlativas
+ * aún figuran como faltantes (advertencia informativa, no bloqueante).
+ * @param {Array} materias
+ * @param {Map<number, string>} statusMap
+ */
+export function getInconsistencies(materias, statusMap) {
+  const issues = [];
+  for (const m of materias) {
+    const st = statusMap.get(m.id) ?? ESTADOS.PENDIENTE;
+    if (st === ESTADOS.PENDIENTE) continue;
+    const { missingDebiles, missingFuertes } = getMissingPrereqs(m, statusMap);
+    if (missingDebiles.length > 0 || missingFuertes.length > 0) {
+      issues.push({
+        id: m.id,
+        estado: st,
+        missingDebiles,
+        missingFuertes,
+      });
+    }
+  }
+  return issues;
+}
+
+/**
+ * Construye el grafo de dependientes directos (materia -> materias que la requieren).
+ * @param {Array} materias
+ */
+function buildAdjacency(materias) {
+  const dependents = new Map();
+  const strongDependents = new Map();
+  for (const m of materias) {
+    dependents.set(m.id, []);
+    strongDependents.set(m.id, []);
+  }
+  for (const m of materias) {
+    const allReqs = new Set([...m.debiles, ...m.fuertes]);
+    for (const reqId of allReqs) {
+      dependents.get(reqId)?.push(m.id);
+    }
+    for (const reqId of m.fuertes) {
+      strongDependents.get(reqId)?.push(m.id);
+    }
+  }
+  return { dependents, strongDependents };
+}
+
+/**
+ * Calcula la profundidad hacia adelante (camino más largo en materias restantes)
+ * y extrae la cadena crítica restante.
+ * @param {Array} materias
+ * @param {Map<number, string>} statusMap
+ */
+export function computeCriticalPath(materias, statusMap) {
+  const { dependents } = buildAdjacency(materias);
+  const byId = new Map(materias.map((m) => [m.id, m]));
+
+  // Profundidad restante: si ya está aprobada vale 0.
+  // Si está pendiente o regular, 1 + máx profundidad de sus dependientes no aprobados.
+  const depth = new Map();
+  const nextInChain = new Map();
+
+  // Orden inverso por ID (el DAG es topológico por ID)
+  const sortedDesc = [...materias].sort((a, b) => b.id - a.id);
+  for (const m of sortedDesc) {
+    const st = statusMap.get(m.id) ?? ESTADOS.PENDIENTE;
+    if (st === ESTADOS.APROBADA) {
+      depth.set(m.id, 0);
+      continue;
+    }
+
+    let bestChildDepth = 0;
+    let bestChildId = null;
+    for (const depId of dependents.get(m.id) ?? []) {
+      const d = depth.get(depId) ?? 0;
+      if (d > bestChildDepth) {
+        bestChildDepth = d;
+        bestChildId = depId;
+      }
+    }
+
+    // Peso 1 si aún debe cursarse (pendiente), 0.5 si solo resta el final (regular)
+    const selfCost = st === ESTADOS.PENDIENTE ? 1 : 0.5;
+    depth.set(m.id, selfCost + bestChildDepth);
+    if (bestChildId !== null) {
+      nextInChain.set(m.id, bestChildId);
+    }
+  }
+
+  // Encontrar el inicio de la cadena crítica entre las materias no aprobadas
+  let bestStartId = null;
+  let maxDepth = 0;
+  for (const m of materias) {
+    const st = statusMap.get(m.id) ?? ESTADOS.PENDIENTE;
+    if (st === ESTADOS.APROBADA) continue;
+    const d = depth.get(m.id) ?? 0;
+    if (d > maxDepth) {
+      maxDepth = d;
+      bestStartId = m.id;
+    }
+  }
+
+  const criticalChain = [];
+  let cursor = bestStartId;
+  const visited = new Set();
+  while (cursor !== null && !visited.has(cursor)) {
+    visited.add(cursor);
+    if ((statusMap.get(cursor) ?? ESTADOS.PENDIENTE) !== ESTADOS.APROBADA) {
+      criticalChain.push(cursor);
+    }
+    cursor = nextInChain.get(cursor) ?? null;
+  }
+
+  // Contar dependientes transitivos no aprobados para desempates
+  const transitiveCounts = new Map();
+  for (const m of materias) {
+    const seen = new Set();
+    const stack = [...(dependents.get(m.id) ?? [])];
+    while (stack.length > 0) {
+      const cur = stack.pop();
+      if (seen.has(cur)) continue;
+      if ((statusMap.get(cur) ?? ESTADOS.PENDIENTE) !== ESTADOS.APROBADA) {
+        seen.add(cur);
+      }
+      for (const nxt of dependents.get(cur) ?? []) {
+        stack.push(nxt);
+      }
+    }
+    transitiveCounts.set(m.id, seen.size);
+  }
+
+  return { depth, transitiveCounts, criticalChain, byId };
+}
+
+/**
+ * Identifica las materias actualmente regularizadas que más destraban el plan.
+ * @param {Array} materias
+ * @param {Map<number, string>} statusMap
+ */
+export function getPriorityFinals(materias, statusMap) {
+  const { strongDependents } = buildAdjacency(materias);
+  const { depth, transitiveCounts } = computeCriticalPath(materias, statusMap);
+
+  const regulars = materias.filter(
+    (m) => (statusMap.get(m.id) ?? ESTADOS.PENDIENTE) === ESTADOS.REGULAR
+  );
+
+  return regulars
+    .map((m) => {
+      const unlocksDirect = (strongDependents.get(m.id) ?? []).filter(
+        (depId) => (statusMap.get(depId) ?? ESTADOS.PENDIENTE) === ESTADOS.PENDIENTE
+      );
+      return {
+        id: m.id,
+        unlocksDirect,
+        unlocksCount: transitiveCounts.get(m.id) ?? 0,
+        criticalDepth: depth.get(m.id) ?? 0,
+      };
+    })
+    .sort((a, b) => {
+      if (b.unlocksDirect.length !== a.unlocksDirect.length) {
+        return b.unlocksDirect.length - a.unlocksDirect.length;
+      }
+      if (b.criticalDepth !== a.criticalDepth) {
+        return b.criticalDepth - a.criticalDepth;
+      }
+      if (b.unlocksCount !== a.unlocksCount) {
+        return b.unlocksCount - a.unlocksCount;
+      }
+      return a.id - b.id;
+    });
+}
+
+function advanceTerm(year, term) {
+  return term === 1 ? { year, term: 2 } : { year: year + 1, term: 1 };
+}
+
+function formatTermLabel(year, term) {
+  return `${term}° Cuatrimestre ${year}`;
+}
+
+function formatMonthLabel(year, term, soloFinales = false, postTerm2 = false) {
+  if (soloFinales) {
+    if (postTerm2) return `Diciembre ${year}`;
+    return term === 1 ? `Febrero / Marzo ${year}` : `Julio / Agosto ${year}`;
+  }
+  return term === 1 ? `Junio ${year}` : `Noviembre ${year}`;
+}
+
+function getExamWindowLabel(year, term, postTerm2 = false) {
+  if (postTerm2) return `Mesas Nov–Dic ${year} (Esp. + 2° Llamado)`;
+  return term === 1
+    ? `Mesas Feb–Mar ${year} (3° Llamado)`
+    : `Mesas Jul–Ago ${year} (Esp. + 1° Llamado)`;
+}
+
+function getTermDates(year, term) {
+  return term === 1 ? `Mar–Jun ${year}` : `Ago–Nov ${year}`;
+}
+
+function matchesTermParity(materia, term, respectTermParity, flexibleTifPps) {
+  if (!respectTermParity) return true;
+  if (flexibleTifPps && FLEXIBLE_FINAL_SUBJECT_IDS.has(materia.id)) return true;
+  const expectedTerm = materia.semestre % 2 === 1 ? 1 : 2;
+  return expectedTerm === term;
+}
+
+/**
+ * Simula cuatrimestre a cuatrimestre cuándo finalizará la cursada y cuándo se recibirá.
+ * @param {Array} materias
+ * @param {Map|Object} rawStatus
+ * @param {Object} [options]
+ */
+export function simulateGraduation(materias, rawStatus, options = {}) {
+  const {
+    startYear = 2027,
+    startTerm = 1,
+    maxMateriasPerTerm = 6,
+    maxFinalsPerTurn = null,
+    clearFinalsBeforeStart = true,
+    respectTermParity = true,
+    flexibleTifPps = true,
+    includeExtraordinaryTurns = false,
+    strategy = 'critical',
+  } = options;
+
+  const statusMap = normalizeStatusMap(materias, rawStatus);
+  const { strongDependents } = buildAdjacency(materias);
+  const { depth, transitiveCounts, criticalChain } = computeCriticalPath(materias, statusMap);
+  const priorityFinals = getPriorityFinals(materias, statusMap);
+
+  const countByState = (state) =>
+    materias.filter((m) => statusMap.get(m.id) === state).length;
+
+  if (countByState(ESTADOS.APROBADA) === materias.length) {
+    return {
+      alreadyGraduated: true,
+      blocked: false,
+      blockedReason: null,
+      terms: [],
+      endOfCoursework: null,
+      graduationDate: null,
+      totalTermsToGraduate: 0,
+      criticalChain: [],
+      priorityFinals: [],
+    };
+  }
+
+  const terms = [];
+  let year = Number(startYear) || 2027;
+  let term = Number(startTerm) === 2 ? 2 : 1;
+  let blocked = false;
+  let blockedReason = null;
+
+  for (let step = 0; step < MAX_SIMULATION_TERMS; step += 1) {
+    const finalesPrevios = [];
+    const shouldRunExamTurn = step > 0 || clearFinalsBeforeStart;
+
+    const sortFinalsByPriority = (candidates) =>
+      candidates.sort((a, b) => {
+        const aBlocks = (strongDependents.get(a.id) ?? []).filter(
+          (id) => statusMap.get(id) === ESTADOS.PENDIENTE
+        ).length;
+        const bBlocks = (strongDependents.get(b.id) ?? []).filter(
+          (id) => statusMap.get(id) === ESTADOS.PENDIENTE
+        ).length;
+        if (bBlocks !== aBlocks) return bBlocks - aBlocks;
+
+        const dA = depth.get(a.id) ?? 0;
+        const dB = depth.get(b.id) ?? 0;
+        if (dB !== dA) return dB - dA;
+
+        return a.id - b.id;
+      });
+
+    if (shouldRunExamTurn) {
+      const regularCandidates = sortFinalsByPriority(
+        materias.filter((m) => statusMap.get(m.id) === ESTADOS.REGULAR)
+      );
+
+      const limit =
+        maxFinalsPerTurn === null || maxFinalsPerTurn === undefined
+          ? regularCandidates.length
+          : Math.max(0, Number(maxFinalsPerTurn));
+
+      for (const m of regularCandidates.slice(0, limit)) {
+        statusMap.set(m.id, ESTADOS.APROBADA);
+        finalesPrevios.push(m.id);
+      }
+    }
+
+    // Si ya se aprobaron todas en este turno de finales (sin cursar más)
+    if (countByState(ESTADOS.APROBADA) === materias.length) {
+      terms.push({
+        year,
+        term,
+        label: `Turno previo al ${formatTermLabel(year, term)}`,
+        termDates: getExamWindowLabel(year, term),
+        examWindowLabel: getExamWindowLabel(year, term),
+        finalesPrevios,
+        finalesExtraordinarios: [],
+        cursado: [],
+        soloFinales: true,
+      });
+      break;
+    }
+
+    // Buscar materias habilitadas para cursar este cuatrimestre
+    const enrollable = materias.filter(
+      (m) =>
+        statusMap.get(m.id) === ESTADOS.PENDIENTE &&
+        canEnroll(m, statusMap) &&
+        matchesTermParity(m, term, respectTermParity, flexibleTifPps)
+    );
+
+    enrollable.sort((a, b) => {
+      if (strategy === 'plan') {
+        if (a.semestre !== b.semestre) return a.semestre - b.semestre;
+        return a.id - b.id;
+      }
+      // Estrategia 'critical': priorizar mayor profundidad en el grafo
+      const dA = depth.get(a.id) ?? 0;
+      const dB = depth.get(b.id) ?? 0;
+      if (dB !== dA) return dB - dA;
+
+      const tA = transitiveCounts.get(a.id) ?? 0;
+      const tB = transitiveCounts.get(b.id) ?? 0;
+      if (tB !== tA) return tB - tA;
+
+      return a.id - b.id;
+    });
+
+    const maxCourse = Math.max(1, Number(maxMateriasPerTerm) || 6);
+    const chosen = enrollable.slice(0, maxCourse);
+    const cursado = chosen.map((m) => m.id);
+
+    for (const m of chosen) {
+      statusMap.set(m.id, ESTADOS.REGULAR);
+    }
+
+    // Mesas extraordinarias (Abr/May en 1°C y Sep/Oct en 2°C):
+    // Habilitadas para materias de 5° semestre en adelante o si cursa <= 2 materias.
+    const finalesExtraordinarios = [];
+    if (
+      includeExtraordinaryTurns &&
+      maxFinalsPerTurn !== null &&
+      maxFinalsPerTurn !== undefined &&
+      Number(maxFinalsPerTurn) > 0
+    ) {
+      const extraCandidates = sortFinalsByPriority(
+        materias.filter(
+          (m) =>
+            statusMap.get(m.id) === ESTADOS.REGULAR &&
+            (m.semestre >= 5 || cursado.length <= 2)
+        )
+      );
+      const extraLimit = Math.max(0, Number(maxFinalsPerTurn));
+      for (const m of extraCandidates.slice(0, extraLimit)) {
+        statusMap.set(m.id, ESTADOS.APROBADA);
+        finalesExtraordinarios.push(m.id);
+      }
+    }
+
+    const soloFinales = cursado.length === 0 && finalesPrevios.length > 0;
+    terms.push({
+      year,
+      term,
+      label: soloFinales
+        ? `Turno previo al ${formatTermLabel(year, term)}`
+        : formatTermLabel(year, term),
+      termDates: soloFinales ? getExamWindowLabel(year, term) : getTermDates(year, term),
+      examWindowLabel: getExamWindowLabel(year, term),
+      finalesPrevios,
+      finalesExtraordinarios,
+      cursado,
+      soloFinales,
+    });
+
+    // Detectar bloqueo total (sin avances posibles)
+    if (cursado.length === 0 && finalesPrevios.length === 0 && finalesExtraordinarios.length === 0) {
+      const pendingLeft = countByState(ESTADOS.PENDIENTE);
+      const regularLeft = countByState(ESTADOS.REGULAR);
+      if (pendingLeft > 0 && regularLeft > 0 && Number(maxFinalsPerTurn) === 0) {
+        blocked = true;
+        blockedReason =
+          'El límite de finales por turno es 0 y hay materias pendientes que requieren finales aprobados.';
+        break;
+      }
+      // Si respeta paridad y simplemente no había materias de este cuatrimestre, puede avanzar al siguiente.
+      // Pero si ocurrió dos veces seguidas sin avances, hay bloqueo real.
+      if (terms.length >= 2) {
+        const prev = terms[terms.length - 2];
+        if (
+          prev.cursado.length === 0 &&
+          prev.finalesPrevios.length === 0 &&
+          (prev.finalesExtraordinarios?.length ?? 0) === 0
+        ) {
+          blocked = true;
+          blockedReason =
+            'No hay materias habilitadas para cursar ni finales disponibles para rendir.';
+          break;
+        }
+      }
+    }
+
+    const next = advanceTerm(year, term);
+    year = next.year;
+    term = next.term;
+  }
+
+  if (
+    !blocked &&
+    countByState(ESTADOS.APROBADA) < materias.length &&
+    terms.length >= MAX_SIMULATION_TERMS
+  ) {
+    blocked = true;
+    blockedReason = `Se alcanzó el límite de ${MAX_SIMULATION_TERMS} cuatrimestres simulados.`;
+  }
+
+  // Calcular fecha de fin de cursado y fecha estimada de recibida
+  const courseworkTerms = terms.filter((t) => t.cursado.length > 0);
+  const lastCourseTerm = courseworkTerms[courseworkTerms.length - 1] ?? null;
+  const lastTerm = terms[terms.length - 1] ?? null;
+
+  const endOfCoursework = lastCourseTerm
+    ? {
+        year: lastCourseTerm.year,
+        term: lastCourseTerm.term,
+        monthLabel: formatMonthLabel(lastCourseTerm.year, lastCourseTerm.term, false),
+      }
+    : null;
+
+  let graduationDate = null;
+  if (!blocked && lastTerm) {
+    if (lastTerm.soloFinales) {
+      const prevTerm = terms.length >= 2 ? terms[terms.length - 2] : null;
+      const isImmediatePostTerm2 =
+        prevTerm && !prevTerm.soloFinales && prevTerm.term === 2 && lastTerm.term === 1;
+      if (isImmediatePostTerm2) {
+        graduationDate = {
+          year: prevTerm.year,
+          term: 2,
+          monthLabel: formatMonthLabel(prevTerm.year, 2, true, true),
+        };
+        lastTerm.label = `Mesas de fin de año ${prevTerm.year}`;
+        lastTerm.termDates = getExamWindowLabel(prevTerm.year, 2, true);
+        lastTerm.examWindowLabel = getExamWindowLabel(prevTerm.year, 2, true);
+      } else {
+        graduationDate = {
+          year: lastTerm.year,
+          term: lastTerm.term,
+          monthLabel: formatMonthLabel(lastTerm.year, lastTerm.term, true, false),
+        };
+      }
+    } else if (lastTerm.term === 1) {
+      graduationDate = {
+        year: lastTerm.year,
+        term: 2,
+        monthLabel: formatMonthLabel(lastTerm.year, 2, true, false),
+      };
+    } else {
+      graduationDate = {
+        year: lastTerm.year,
+        term: 2,
+        monthLabel: formatMonthLabel(lastTerm.year, 2, true, true),
+      };
+    }
+  }
+
+  return {
+    alreadyGraduated: false,
+    blocked,
+    blockedReason,
+    terms,
+    endOfCoursework,
+    graduationDate,
+    totalTermsToGraduate: courseworkTerms.length,
+    criticalChain,
+    priorityFinals,
+  };
+}
