@@ -73,6 +73,27 @@ export function canEnroll(materia, statusMap) {
 }
 
 /**
+ * Indica si una materia regularizada puede rendir su examen final:
+ * requiere que todas sus correlativas (débiles y fuertes) estén aprobadas.
+ * @param {Object} materia
+ * @param {Map<number, string>} statusMap
+ * @returns {boolean}
+ */
+export function canTakeFinal(materia, statusMap) {
+  for (const reqId of materia.debiles) {
+    if ((statusMap.get(reqId) ?? ESTADOS.PENDIENTE) !== ESTADOS.APROBADA) {
+      return false;
+    }
+  }
+  for (const reqId of materia.fuertes) {
+    if ((statusMap.get(reqId) ?? ESTADOS.PENDIENTE) !== ESTADOS.APROBADA) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
  * Detecta materias marcadas como regularizadas o aprobadas cuyas correlativas
  * aún figuran como faltantes (advertencia informativa, no bloqueante).
  * @param {Array} materias
@@ -348,6 +369,7 @@ export function simulateGraduation(materias, rawStatus, options = {}) {
     const prevTurnKey = `${year}-${term === 1 ? 'feb' : 'jul'}`;
     const finalesPrevios = [];
     let availablePrevFinals = [];
+    let blockedPrevFinals = [];
     let isPrevCustom = false;
     const shouldRunExamTurn = step > 0 || clearFinalsBeforeStart;
 
@@ -369,9 +391,13 @@ export function simulateGraduation(materias, rawStatus, options = {}) {
       });
 
     if (shouldRunExamTurn) {
+      const allRegulars = materias.filter((m) => statusMap.get(m.id) === ESTADOS.REGULAR);
       const regularCandidates = sortFinalsByPriority(
-        materias.filter((m) => statusMap.get(m.id) === ESTADOS.REGULAR)
+        allRegulars.filter((m) => canTakeFinal(m, statusMap))
       );
+      blockedPrevFinals = allRegulars
+        .filter((m) => !canTakeFinal(m, statusMap))
+        .map((m) => m.id);
 
       const limit =
         maxFinalsPerTurn === null || maxFinalsPerTurn === undefined
@@ -398,9 +424,11 @@ export function simulateGraduation(materias, rawStatus, options = {}) {
         examWindowLabel: getExamWindowLabel(year, term),
         prevTurnKey,
         availablePrevFinals,
+        blockedPrevFinals,
         isPrevCustom,
         decTurnKey: null,
         availableDecFinals: [],
+        blockedDecFinals: [],
         isDecCustom: false,
         finalesPrevios,
         finalesExtraordinarios: [],
@@ -457,6 +485,7 @@ export function simulateGraduation(materias, rawStatus, options = {}) {
         materias.filter(
           (m) =>
             statusMap.get(m.id) === ESTADOS.REGULAR &&
+            canTakeFinal(m, statusMap) &&
             (m.semestre >= 5 || cursado.length <= 2)
         )
       );
@@ -471,11 +500,17 @@ export function simulateGraduation(materias, rawStatus, options = {}) {
     const decTurnKey = term === 2 ? `${year}-dic` : null;
     const finalesDiciembre = [];
     let availableDecFinals = [];
+    let blockedDecFinals = [];
     let isDecCustom = false;
     if (term === 2 && countByState(ESTADOS.APROBADA) < materias.length) {
+      const allDecRegulars = materias.filter((m) => statusMap.get(m.id) === ESTADOS.REGULAR);
       const decCandidates = sortFinalsByPriority(
-        materias.filter((m) => statusMap.get(m.id) === ESTADOS.REGULAR)
+        allDecRegulars.filter((m) => canTakeFinal(m, statusMap))
       );
+      blockedDecFinals = allDecRegulars
+        .filter((m) => !canTakeFinal(m, statusMap))
+        .map((m) => m.id);
+
       const decLimit =
         maxFinalsPerTurn === null || maxFinalsPerTurn === undefined
           ? decCandidates.length
@@ -505,9 +540,11 @@ export function simulateGraduation(materias, rawStatus, options = {}) {
       examWindowLabel: getExamWindowLabel(year, term),
       prevTurnKey,
       availablePrevFinals,
+      blockedPrevFinals,
       isPrevCustom,
       decTurnKey,
       availableDecFinals,
+      blockedDecFinals,
       isDecCustom,
       finalesPrevios,
       finalesExtraordinarios,

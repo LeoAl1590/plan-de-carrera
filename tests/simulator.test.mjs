@@ -218,3 +218,28 @@ test('examPlan con lista vacía [] saltea esa mesa sin bloquear y pasa los final
   assert.deepEqual(sim.terms[1].finalesPrevios, [46, 47]);
   assert.equal(sim.graduationDate.monthLabel, 'Julio / Agosto 2026');
 });
+
+test('No habilita rendir final de materia regular si sus correlativas previas aún no están aprobadas', () => {
+  // #16 Electrotecnia I (REGULAR) es correlativa débil de #20 Materiales Eléctricos (REGULAR)
+  // Para rendir el final de #20 primero debe aprobarse el final de #16.
+  const status = new Map();
+  for (const m of MATERIAS) {
+    if (m.id <= 15 || m.id === 17 || m.id === 18) status.set(m.id, ESTADOS.APROBADA);
+    else if (m.id === 16 || m.id === 20) status.set(m.id, ESTADOS.REGULAR);
+    else status.set(m.id, ESTADOS.PENDIENTE);
+  }
+
+  const sim = simulateGraduation(MATERIAS, status, {
+    startYear: 2026,
+    startTerm: 1,
+    examPlan: {
+      '2026-feb': [16],
+    },
+  });
+
+  assert.equal(sim.terms[0].availablePrevFinals.includes(16), true);
+  assert.equal(sim.terms[0].availablePrevFinals.includes(20), false);
+  assert.equal(sim.terms[0].blockedPrevFinals.includes(20), true);
+  // Recién en la siguiente mesa (#16 ya aprobada) aparece #20 disponible
+  assert.equal(sim.terms[1].availablePrevFinals.includes(20), true);
+});

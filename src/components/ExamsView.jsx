@@ -14,6 +14,7 @@ function extractExamTurns(sim) {
         subtitle:
           termObj.term === 1 ? '3° Llamado · Previo al 1°C' : 'Mesa Esp. Jun/Jul + 1° Llamado',
         availableIds: prevAvailable,
+        blockedIds: termObj.blockedPrevFinals ?? [],
         selectedIds: termObj.finalesPrevios,
         isCustom: Boolean(termObj.isPrevCustom),
         editable: true,
@@ -29,6 +30,7 @@ function extractExamTurns(sim) {
             : `Mesas Extraordinarias Sep–Oct ${termObj.year}`,
         subtitle: '5° semestre en adelante o ≤ 2 materias cursando',
         availableIds: termObj.finalesExtraordinarios,
+        blockedIds: [],
         selectedIds: termObj.finalesExtraordinarios,
         isCustom: false,
         editable: false,
@@ -43,6 +45,7 @@ function extractExamTurns(sim) {
         title: `Mesas Nov–Dic ${termObj.year}`,
         subtitle: 'Mesa Especial Nov + 2° Llamado Dic',
         availableIds: decAvailable,
+        blockedIds: termObj.blockedDecFinals ?? [],
         selectedIds: termObj.finalesDiciembre ?? [],
         isCustom: Boolean(termObj.isDecCustom),
         editable: true,
@@ -128,7 +131,7 @@ export function ExamsView({
             return (
               <article
                 key={turn.key}
-                className={`bg-[#121215] border rounded-xl p-4 flex flex-col justify-between gap-3 ${
+                className={`bg-[#121215] border rounded-xl p-4 flex flex-col gap-3 ${
                   turn.isExtraordinary ? 'border-sky-500/25' : 'border-[#27272A]'
                 }`}
               >
@@ -236,6 +239,13 @@ export function ExamsView({
                     );
                   })}
                 </div>
+
+                {turn.blockedIds.length > 0 && (
+                  <p className="text-[11px] font-mono text-zinc-500 pt-2 border-t border-[#27272A]/60">
+                    Requieren aprobar correlativa previa antes de rendir:{' '}
+                    {turn.blockedIds.map((id) => `#${String(id).padStart(2, '0')}`).join(', ')}
+                  </p>
+                )}
               </article>
             );
           })}
